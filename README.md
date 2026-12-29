@@ -4,10 +4,10 @@
 
 ## Direct Android APK Download
 
-- **Latest Signed Release APK (`v1.0.0`, arm64-v8a + armeabi-v7a)**:
-  **[Download EchoesOfTheDrownedCity-v1.0.0.apk](https://github.com/abdu1279/echoes-of-the-drowned-city/releases/download/v1.0.0/EchoesOfTheDrownedCity-v1.0.0.apk)**
-- **Source Code Archive**:
-  **[Download EchoesOfTheDrownedCity-Source-v1.0.0.zip](https://github.com/abdu1279/echoes-of-the-drowned-city/releases/download/v1.0.0/EchoesOfTheDrownedCity-Source-v1.0.0.zip)**
+- **Signed Release APK (`v1.0.0`, `arm64-v8a`, V1+V2+V3 verified)**:
+  **[Download EchoesOfTheDrownedCity-v1.0.0-arm64.apk](https://github.com/abdu1279/echoes-of-the-drowned-city/raw/apk-release/EchoesOfTheDrownedCity-v1.0.0-arm64.apk)**
+- **Complete Source Code Archive (ZIP)**:
+  **[Download EchoesOfTheDrownedCity-v1.0.0-Source.zip](https://github.com/abdu1279/echoes-of-the-drowned-city/archive/refs/tags/v1.0.0.zip)**
 - **GitHub Release Page**:
   **[v1.0.0 Release Notes & Checksums](https://github.com/abdu1279/echoes-of-the-drowned-city/releases/tag/v1.0.0)**
 

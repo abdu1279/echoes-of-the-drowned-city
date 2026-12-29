@@ -52,7 +52,6 @@ Every external asset bundled in **ECHOES OF THE DROWNED CITY** is 100% legally f
 | Poly Haven 3D Model: barrel_stove | Poly Haven | CC0 1.0 | `assets/models/polyhaven/barrel_stove/barrel_stove_1k.gltf` | https://polyhaven.com/a/barrel_stove |
 | Poly Haven 3D Model: stone_01 | Poly Haven | CC0 1.0 | `assets/models/polyhaven/stone_01/stone_01_1k.gltf` | https://polyhaven.com/a/stone_01 |
 | Quaternius Ships Pack - Lifeboat.glb | Quaternius | CC0 1.0 | `assets/models/props/Lifeboat.glb` | https://quaternius.com/packs/piratekit.html |
-| Quaternius Ships Pack - Boat.glb | Quaternius | CC0 1.0 | `assets/models/props/Boat.glb` | https://quaternius.com/packs/piratekit.html |
 
 ## HDRI Night Sky & Photorealistic PBR Textures (CC0 1.0)
 
