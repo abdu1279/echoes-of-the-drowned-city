@@ -14,8 +14,9 @@ config/name="أصداء المدينة الغارقة | Echoes of the Drowned Ci
 config/description="Cinematic Arabic RTL Mobile Survival-Horror Vertical Slice"
 run/main_scene="res://scenes/main_menu.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
-boot_splash/bg_color=Color(0.02, 0.04, 0.06, 1)
-boot_splash/show_image=false
+boot_splash/bg_color=Color(0.027, 0.078, 0.149, 1)
+boot_splash/show_image=true
+boot_splash/image="res://icon.png"
 config/icon="res://icon.png"
 
 [audio]
@@ -36,7 +37,7 @@ window/size/viewport_height=720
 window/size/resizable=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-window/handheld/orientation="landscape"
+window/handheld/orientation="sensor_landscape"
 
 [input]
 

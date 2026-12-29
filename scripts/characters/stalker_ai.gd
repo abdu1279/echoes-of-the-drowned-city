@@ -1,10 +1,11 @@
 extends CharacterBody3D
 class_name StalkerAI
 
-const PATROL_SPEED := 2.45
-const INVESTIGATE_SPEED := 3.2
-const CHASE_SPEED := 4.85
-const FINAL_CHASE_SPEED := 5.15
+signal hiding_danger_passed()
+
+const PATROL_SPEED := 2.4
+const INVESTIGATE_SPEED := 3.15
+const CHASE_SPEED := 4.95
 const ATTACK_RANGE := 1.75
 const GRAVITY := 18.0
 
@@ -13,39 +14,48 @@ var player: PlayerController
 
 var rig_root: Node3D
 var anim_player: AnimationPlayer
+var skeleton: Skeleton3D
 var eye_light: OmniLight3D
+var splash_particles: CPUParticles3D
+var bone_ids: Dictionary = {}
 
-var state: String = "dormant"  # dormant, patrol, investigate, chase, final_chase, ending_stopped
+# dormant, sighting, patrol, investigate, chase, hiding_search, ending_reveal
+var state: String = "dormant"
 var _current_anim: String = ""
 var _path_points: Array[Vector3] = []
 var _path_idx: int = 0
 var _repath_timer: float = 0.0
-var _investigate_pos: Vector3 = Vector3.ZERO
 var _search_timer: float = 0.0
 var _moan_timer: float = 4.0
 var _attack_cooldown: float = 0.0
 var _time_since_saw_player: float = 99.0
 var _saw_player_hide: bool = false
 var _was_chasing: bool = false
-var _speed_multiplier: float = 1.0
+var _sighting_timer: float = 0.0
+var _surge_timer: float = 0.0
+var _twitch_t: float = 0.0
+var _climax_rise_t: float = 0.0
 
 
 func _ready() -> void:
-	name = "DrownedStalker"
+	name = "AlGhariq"
 	collision_layer = 4
 	collision_mask = 1
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
-	cap.radius = 0.38
-	cap.height = 1.95
+	cap.radius = 0.40
+	cap.height = 2.15
 	col.shape = cap
-	col.position.y = 0.98
+	col.position.y = 1.08
 	add_child(col)
 
 	var rig := CharacterRigHelper.build_stalker_rig()
 	rig_root = rig["root"]
 	anim_player = rig["anim_player"]
+	skeleton = rig["skeleton"]
 	eye_light = rig["eye_light"]
+	bone_ids = rig["bone_ids"]
+	splash_particles = rig["splash_particles"]
 	add_child(rig_root)
 	play_anim("Zombie_Idle")
 
@@ -55,118 +65,161 @@ func setup(p_world: FloodedCityWorld, p_player: PlayerController) -> void:
 	player = p_player
 	player.noise_emitted.connect(_on_player_noise)
 	player.entered_hiding.connect(_on_player_entered_hiding)
-	# Start lurking silently in the fog near the northern flooded avenue
-	global_position = Vector3(-5.2, 0.2, -10.5)
+	global_position = Vector3(0.0, 0.12, -25.0)
 	visible = false
 
 
-func awaken(alert_pos: Vector3 = Vector3.ZERO) -> void:
-	if state != "dormant":
-		if alert_pos != Vector3.ZERO:
-			alert_to_position(alert_pos)
-		return
+func trigger_first_sighting() -> void:
+	# Stage 6: Brief glimpse behind rain & blue fog with glowing deep red eyes #D91F3D!
 	visible = true
-	GameState.stalker_active = true
-	AudioManager.play_monster_sound(true, 12.0)
-	if alert_pos != Vector3.ZERO:
-		_set_state("investigate")
-		_investigate_pos = alert_pos
-		_compute_path_to(alert_pos)
-	else:
-		_set_state("patrol")
-		_pick_next_patrol_target()
+	GameState.creature_active = true
+	global_position = Vector3(-0.6, 0.14, -24.8)
+	rig_root.rotation.y = 0.0  # Face South (+Z) directly toward Layan!
+	_sighting_timer = 2.9
+	_set_state("sighting")
+	play_anim("Zombie_Idle", true)
+	AudioManager.play_monster_sound(true, 11.0)
+	if splash_particles:
+		splash_particles.emitting = true
 
 
-func escalate_difficulty(repaired_count: int) -> void:
-	_speed_multiplier = 1.0 + repaired_count * 0.06
+func start_corridor_chase() -> void:
+	# Stage 7: Controlled behind-the-player emergence in the narrow red-lit flooded chase corridor!
+	visible = true
+	GameState.creature_active = true
+	var spawn_z := minf(player.global_position.z + 10.5, -13.0)
+	global_position = Vector3(0.0, 0.14, spawn_z)
+	_surge_timer = 0.0
+	_set_state("chase")
+	AudioManager.play_monster_sound(true, 6.0)
+	player.add_camera_shake(0.65)
+	GameState.vibrate_ms(120)
+
+
+func stage_submerged_climax_reveal() -> void:
+	# Stage 9: Al-Ghariq emerges slowly from beneath the flooded lighthouse under pale #D9F3FF light!
+	visible = true
+	GameState.creature_active = true
+	_climax_rise_t = 0.0
+	global_position = Vector3(0.0, -1.75, -62.2)
+	rig_root.rotation.y = 0.0  # Face South (+Z) staring directly up at Layan in the Radio Room!
+	_set_state("ending_reveal")
+	play_anim("Zombie_Idle", true)
+	if eye_light:
+		eye_light.light_color = ThemeHelper.COL_CREATURE_EYE
+		eye_light.light_energy = 4.6
+	if splash_particles:
+		splash_particles.emitting = true
 
 
 func alert_to_position(pos: Vector3) -> void:
-	if state == "dormant":
-		awaken(pos)
+	if state in ["dormant", "sighting", "chase", "ending_reveal"]:
 		return
-	if state in ["chase", "final_chase", "ending_stopped"]:
-		return
-	_investigate_pos = pos
-	_search_timer = 5.5
+	_search_timer = 5.0
 	_set_state("investigate")
 	_compute_path_to(pos)
-
-
-func start_final_chase() -> void:
-	visible = true
-	GameState.stalker_active = true
-	# Position behind the Seawall Plaza if too far away so the climax chase is always thrilling!
-	if global_position.distance_to(player.global_position) > 22.0 or global_position.z < -15.5:
-		global_position = Vector3(0.0, 0.2, -2.0)
-	_set_state("final_chase")
-	AudioManager.play_monster_sound(true, 4.0)
-
-
-func freeze_at_pier_edge_for_ending() -> void:
-	_set_state("ending_stopped")
-	global_position = Vector3(0.0, 0.55, -42.5)
-	look_at(Vector3(0.0, 0.55, -55.0), Vector3.UP)
-	play_anim("Zombie_Scratch", true)
 
 
 func _set_state(new_state: String) -> void:
 	if state == new_state:
 		return
-	if state == "chase" and new_state in ["patrol", "investigate"]:
+	if state == "chase" and new_state in ["patrol", "investigate", "hiding_search"]:
 		if _was_chasing and not GameState.is_dead:
-			GameState.chases_survived += 1
 			_was_chasing = false
 	state = new_state
-	GameState.stalker_state = new_state
+	GameState.creature_state = new_state
 	if new_state == "chase":
 		_was_chasing = true
 		AudioManager.play_monster_sound(true, global_position.distance_to(player.global_position))
 		player.add_camera_shake(0.55)
 		GameState.vibrate_ms(95)
 	if eye_light:
-		eye_light.light_color = Color(1.0, 0.22, 0.20) if new_state in ["chase", "final_chase"] else Color(0.28, 0.88, 0.82)
-		eye_light.light_energy = 2.4 if new_state in ["chase", "final_chase"] else 1.15
+		eye_light.light_color = ThemeHelper.COL_CREATURE_EYE
+		eye_light.light_energy = 3.8 if new_state in ["chase", "sighting", "ending_reveal"] else 2.4
 
 
 func _on_player_noise(pos: Vector3, radius: float) -> void:
-	if state in ["dormant", "final_chase", "ending_stopped"]:
+	if state in ["dormant", "sighting", "ending_reveal", "hiding_search"]:
 		return
-	if global_position.distance_to(pos) <= radius:
-		if state != "chase":
-			alert_to_position(pos)
+	if global_position.distance_to(pos) <= radius and state != "chase":
+		alert_to_position(pos)
 
 
 func _on_player_entered_hiding(spot: Interactable) -> void:
-	# Fair horror rule: if the Stalker had clear sight of you in the last 1.3s, it knows which cabinet you entered!
-	_saw_player_hide = (_time_since_saw_player < 1.35 and global_position.distance_to(spot.global_position) < 15.0)
-	if not _saw_player_hide and state == "chase":
-		# Lost sight just before hiding -> walks near cabinet, searches tensely, then leaves!
-		_investigate_pos = spot.hide_exit_pos
-		_search_timer = 4.2
-		_set_state("investigate")
-		_compute_path_to(_investigate_pos)
+	if state in ["dormant", "sighting", "ending_reveal"]:
+		return
+	# Fair & tense hiding rule: only ripped out immediately if Al-Ghariq was literally right on top of you (<2.2m)
+	var dist := global_position.distance_to(spot.global_position)
+	_saw_player_hide = (dist < 2.2 and _time_since_saw_player < 0.65)
+	_set_state("hiding_search")
+	_search_timer = 6.2
+	_compute_path_to(spot.hide_exit_pos)
+
+
+func _process(delta: float) -> void:
+	_twitch_t += delta
+	# Unique non-human aquatic skeletal distortion layered smoothly after animation update!
+	if skeleton and visible:
+		_apply_aquatic_distortion()
+
+
+func _apply_aquatic_distortion() -> void:
+	# Hunched predatory spine + lopsided aquatic shoulder + eerie snapping head twitch!
+	var hunch := 0.34 + 0.08 * sin(_twitch_t * 3.1)
+	var sway := 0.14 * sin(_twitch_t * 2.3)
+	var twitch_pulse := 1.0 if sin(_twitch_t * 17.0) * sin(_twitch_t * 7.3) > 0.78 else 0.0
+	var head_roll := 0.24 * sin(_twitch_t * 1.9) + twitch_pulse * 0.32 * sin(_twitch_t * 39.0)
+	var head_yaw := 0.18 * cos(_twitch_t * 2.7) + twitch_pulse * 0.25
+
+	var b_s2: int = bone_ids.get("spine_02", -1)
+	if b_s2 >= 0:
+		var base_q := skeleton.get_bone_pose_rotation(b_s2)
+		skeleton.set_bone_pose_rotation(b_s2, base_q * Quaternion.from_euler(Vector3(hunch * 0.65, 0.0, sway)))
+
+	var b_s3: int = bone_ids.get("spine_03", -1)
+	if b_s3 >= 0:
+		var base_q := skeleton.get_bone_pose_rotation(b_s3)
+		skeleton.set_bone_pose_rotation(b_s3, base_q * Quaternion.from_euler(Vector3(hunch * 0.55, 0.0, -sway * 0.7)))
+
+	var b_head: int = bone_ids.get("Head", -1)
+	if b_head >= 0:
+		var base_q := skeleton.get_bone_pose_rotation(b_head)
+		skeleton.set_bone_pose_rotation(b_head, base_q * Quaternion.from_euler(Vector3(-0.22, head_yaw, head_roll)))
 
 
 func _physics_process(delta: float) -> void:
 	if not player or not world:
 		return
 
-	if state == "ending_stopped":
+	# Climax submerged reveal rising slowly from the flooded abyss beneath the lighthouse
+	if state == "ending_reveal":
 		velocity = Vector3.ZERO
-		if not anim_player.is_playing():
-			play_anim("Zombie_Idle")
+		_climax_rise_t = minf(1.0, _climax_rise_t + delta * 0.22)
+		var ep := smoothstep(0.0, 1.0, _climax_rise_t)
+		global_position.y = lerpf(-1.75, 0.16, ep)
+		if _climax_rise_t > 0.65:
+			play_anim("Zombie_Scratch")
+		return
+
+	# Brief First Sighting in Mist Alley -> lunges sideways into shadows & disappears!
+	if state == "sighting":
+		_sighting_timer -= delta
+		GameState.danger_level = lerpf(GameState.danger_level, 0.72, clampf(delta * 4.0, 0.0, 1.0))
+		if _sighting_timer < 1.1:
+			# Dart unnaturally sideways behind fog/building!
+			global_position.x -= delta * 6.5
+			play_anim("Zombie_Walk_Fwd")
+		if _sighting_timer <= 0.0:
+			visible = false
+			_set_state("dormant")
 		return
 
 	if GameState.is_cutscene or GameState.is_modal_open or GameState.is_dead:
 		velocity = Vector3.ZERO
 		return
 
-	# Auto-awaken if player walks deep into the flooded square even before Breaker #1
 	if state == "dormant":
-		if player.global_position.z < 1.0:
-			awaken(Vector3(0.0, 0.2, 3.0))
-		GameState.danger_level = move_toward(GameState.danger_level, 0.0, delta)
+		GameState.danger_level = move_toward(GameState.danger_level, 0.0, delta * 1.4)
 		return
 
 	_attack_cooldown = maxf(0.0, _attack_cooldown - delta)
@@ -180,84 +233,28 @@ func _physics_process(delta: float) -> void:
 	else:
 		_time_since_saw_player += delta
 
-	# Ambient eerie stalker vocalizations
 	if _moan_timer <= 0.0:
-		_moan_timer = randf_range(4.8, 9.5) if state != "chase" else randf_range(2.6, 4.4)
-		AudioManager.play_monster_sound(state in ["chase", "final_chase"], dist)
+		_moan_timer = randf_range(4.2, 7.8) if state != "chase" else randf_range(2.4, 3.9)
+		AudioManager.play_monster_sound(state == "chase", dist)
 
-	# Update HUD/Audio dynamic danger level (0..1)
-	var prox := clampf(1.0 - (dist - 3.5) / 22.0, 0.0, 1.0)
-	var state_boost := 0.35 if state in ["chase", "final_chase"] else (0.14 if state == "investigate" else 0.0)
-	var target_danger := clampf(prox * 0.85 + state_boost, 0.0, 1.0)
-	GameState.danger_level = lerpf(GameState.danger_level, target_danger, clampf(delta * 4.0, 0.0, 1.0))
+	# Dynamic tension / heartbeat / red vignette danger level
+	var prox := clampf(1.0 - (dist - 3.0) / 21.0, 0.0, 1.0)
+	var boost := 0.36 if state == "chase" else (0.24 if state == "hiding_search" else 0.0)
+	GameState.danger_level = lerpf(GameState.danger_level, clampf(prox * 0.85 + boost, 0.0, 1.0), clampf(delta * 4.2, 0.0, 1.0))
 
-	# Subtle terror tremor when monster stalks very close
-	if dist < 6.5 and not GameState.is_hiding and state in ["chase", "final_chase"]:
-		player.add_camera_shake(0.14)
+	if dist < 7.0 and not GameState.is_hiding and state == "chase":
+		player.add_camera_shake(0.16)
 
 	match state:
-		"patrol":
-			if can_see:
-				_set_state("chase")
-			else:
-				_follow_path(delta, PATROL_SPEED * _speed_multiplier)
-				if _is_path_finished():
-					_search_timer += delta
-					play_anim("Zombie_Idle")
-					if _search_timer >= 2.2:
-						_search_timer = 0.0
-						_pick_next_patrol_target()
-
-		"investigate":
-			if can_see:
-				_set_state("chase")
-			elif GameState.is_hiding and _saw_player_hide and dist < 2.6:
-				# Caught hiding in plain sight!
-				_saw_player_hide = false
-				player.force_rip_from_hiding()
-				_perform_attack()
-				_set_state("chase")
-			else:
-				_follow_path(delta, INVESTIGATE_SPEED * _speed_multiplier)
-				if _is_path_finished():
-					velocity.x = 0.0
-					velocity.z = 0.0
-					play_anim("Zombie_Idle")
-					_search_timer -= delta
-					# Slowly look side-to-side while searching!
-					rig_root.rotation.y += sin(Time.get_ticks_msec() * 0.0025) * delta * 1.4
-					if _search_timer <= 0.0:
-						_set_state("patrol")
-						_pick_next_patrol_target()
-
 		"chase":
-			if GameState.is_hiding and not _saw_player_hide:
-				_set_state("investigate")
-				_search_timer = 3.8
-			elif _time_since_saw_player > 5.5 and dist > 14.0:
-				_investigate_pos = player.global_position
-				_search_timer = 4.0
-				_set_state("investigate")
-				_compute_path_to(_investigate_pos)
-			else:
-				if _repath_timer <= 0.0:
-					_repath_timer = 0.45
-					if can_see and dist < 12.0:
-						_path_points = [player.global_position]
-						_path_idx = 0
-					else:
-						_compute_path_to(player.global_position)
-				if dist <= ATTACK_RANGE and _attack_cooldown <= 0.0:
-					if GameState.is_hiding and _saw_player_hide:
-						player.force_rip_from_hiding()
-					_perform_attack()
-				else:
-					_follow_path(delta, CHASE_SPEED * _speed_multiplier, true)
-
-		"final_chase":
+			# Controlled horror surge: if Layan runs very far ahead in the corridor, Al-Ghariq stays ominously close behind!
+			_surge_timer += delta
+			if dist > 18.0 and player.global_position.z < -22.0 and player.global_position.z > -44.0:
+				global_position = Vector3(0.0, 0.14, player.global_position.z + 13.5)
+				AudioManager.play_monster_sound(true, 10.0)
 			if _repath_timer <= 0.0:
-				_repath_timer = 0.35
-				if global_position.z < -15.0 and player.global_position.z < -15.0:
+				_repath_timer = 0.38
+				if can_see and dist < 13.0:
 					_path_points = [player.global_position]
 					_path_idx = 0
 				else:
@@ -265,33 +262,100 @@ func _physics_process(delta: float) -> void:
 			if dist <= ATTACK_RANGE and _attack_cooldown <= 0.0:
 				_perform_attack()
 			else:
-				_follow_path(delta, FINAL_CHASE_SPEED, true)
+				_follow_path(delta, CHASE_SPEED, true)
+
+		"hiding_search":
+			if not GameState.is_hiding:
+				_set_state("chase")
+			else:
+				# Check if Layan gave away her position (moved camera wildly or turned flashlight on!)
+				if (_saw_player_hide or GameState.hiding_visibility > 0.86) and dist < 4.5:
+					_saw_player_hide = false
+					player.force_rip_from_hiding()
+					_perform_attack()
+					_set_state("chase")
+				else:
+					_follow_path(delta, INVESTIGATE_SPEED, false)
+					if _is_path_finished() or dist < 3.4:
+						velocity.x = 0.0
+						velocity.z = 0.0
+						play_anim("Zombie_Idle")
+						_search_timer -= delta
+						# Eerie stalking sweep looking right toward Layan's shelter!
+						var to_p := player.global_position - global_position
+						var look_yaw := atan2(-to_p.x, -to_p.z) + PI
+						rig_root.rotation.y = lerp_angle(rig_root.rotation.y, look_yaw + sin(_twitch_t * 2.1) * 0.55, clampf(delta * 4.0, 0.0, 1.0))
+						if _search_timer <= 0.0:
+							# Danger passed! Al-Ghariq stalks back down corridor so Layan can slip to the Lighthouse!
+							GameState.chases_survived += 1
+							GameState.set_chase_active(false)
+							hiding_danger_passed.emit()
+							_set_state("patrol")
+							_compute_path_to(world.waypoints[17])
+
+		"investigate":
+			if can_see:
+				_set_state("chase")
+			else:
+				_follow_path(delta, INVESTIGATE_SPEED, false)
+				if _is_path_finished():
+					velocity.x = 0.0
+					velocity.z = 0.0
+					play_anim("Zombie_Idle")
+					_search_timer -= delta
+					rig_root.rotation.y += sin(_twitch_t * 2.8) * delta * 1.6
+					if _search_timer <= 0.0:
+						_set_state("patrol")
+						_pick_next_patrol_target()
+
+		"patrol":
+			if can_see:
+				_set_state("chase")
+			else:
+				_follow_path(delta, PATROL_SPEED, false)
+				if _is_path_finished():
+					_search_timer += delta
+					play_anim("Zombie_Idle")
+					if _search_timer >= 2.4:
+						_search_timer = 0.0
+						_pick_next_patrol_target()
+
+	if splash_particles:
+		splash_particles.emitting = Vector2(velocity.x, velocity.z).length() > 0.45
 
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	else:
 		velocity.y = -0.5
+	var horiz := Vector3(velocity.x, 0.0, velocity.z)
+	if is_on_floor() and horiz.length() > 0.25:
+		var step_motion := horiz * delta
+		if test_move(global_transform, step_motion):
+			var up_xform := global_transform
+			up_xform.origin.y += 0.34
+			if not test_move(up_xform, step_motion):
+				global_position.y += 0.34
+				move_and_slide()
+				move_and_collide(Vector3(0.0, -0.34, 0.0))
+				return
 	move_and_slide()
 
 
 func _can_see_player(dist: float) -> bool:
-	if GameState.is_hiding or GameState.is_dead:
+	if GameState.is_hiding or GameState.is_dead or GameState.is_ending:
 		return false
-	# Flashlight makes you visible from far away; turning it off + crouching makes you stealthy!
-	var sight_range := 20.0 if GameState.flashlight_on else (7.0 if GameState.is_crouching else 11.5)
+	var sight_range := 19.0 if GameState.flashlight_on else (6.5 if GameState.is_crouching else 11.0)
 	if dist > sight_range:
 		return false
-	# Instant close-quarters proximity detection
-	if dist > 3.8:
+	if dist > 3.6:
 		var fwd := Vector3.FORWARD.rotated(Vector3.UP, rig_root.rotation.y - PI)
-		var to_p := (player.global_position - global_position)
+		var to_p := player.global_position - global_position
 		to_p.y = 0.0
-		if to_p.length() > 0.1 and fwd.dot(to_p.normalized()) < 0.08:
+		if to_p.length() > 0.1 and fwd.dot(to_p.normalized()) < 0.05:
 			return false
-	# Physics Line-of-Sight raycast against environment walls (layer 1)
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(
-		global_position + Vector3(0, 1.55, 0),
+		global_position + Vector3(0, 1.65, 0),
 		player.global_position + Vector3(0, 1.25, 0),
 		1
 	)
@@ -300,7 +364,7 @@ func _can_see_player(dist: float) -> bool:
 
 
 func _perform_attack() -> void:
-	_attack_cooldown = 2.6
+	_attack_cooldown = 2.5
 	play_anim("Zombie_Scratch", true)
 	GameState.apply_damage(1)
 
@@ -319,14 +383,11 @@ func _follow_path(delta: float, move_speed: float, is_chase: bool = false) -> vo
 	velocity.x = lerpf(velocity.x, dir.x * move_speed, clampf(delta * 7.5, 0.0, 1.0))
 	velocity.z = lerpf(velocity.z, dir.z * move_speed, clampf(delta * 7.5, 0.0, 1.0))
 	var target_yaw := atan2(-dir.x, -dir.z) + PI
-	rig_root.rotation.y = lerp_angle(rig_root.rotation.y, target_yaw, clampf(delta * 8.0, 0.0, 1.0))
-	if _attack_cooldown < 1.9:
-		if is_chase:
-			play_anim("Sprint" if anim_player.has_animation("Sprint") else "Zombie_Walk_Fwd")
-			anim_player.speed_scale = 0.96
-		else:
-			play_anim("Zombie_Walk_Fwd")
-			anim_player.speed_scale = 1.15 if state == "investigate" else 0.95
+	rig_root.rotation.y = lerp_angle(rig_root.rotation.y, target_yaw, clampf(delta * 8.5, 0.0, 1.0))
+	if _attack_cooldown < 1.8:
+		# Always use distorted aquatic shambling / lunging animation (never normal human sprint!)
+		play_anim("Zombie_Walk_Fwd")
+		anim_player.speed_scale = 1.68 if is_chase else (1.18 if state in ["investigate", "hiding_search"] else 0.92)
 
 
 func _is_path_finished() -> bool:
@@ -334,16 +395,15 @@ func _is_path_finished() -> bool:
 
 
 func _pick_next_patrol_target() -> void:
-	# Patrol across city streets, West Alley, and East Courtyard (nodes 1..21)
-	var patrol_pool := [1, 2, 4, 5, 6, 7, 8, 9, 13, 14, 15, 18, 19, 20]
-	var idx: int = patrol_pool[randi() % patrol_pool.size()]
+	var pool := [16, 17, 18, 19, 20, 22, 24]
+	var idx: int = pool[randi() % pool.size()]
 	_compute_path_to(world.waypoints[idx])
 
 
 func _nearest_waypoint(pos: Vector3) -> int:
 	var best := 0
 	var best_d := 1e9
-	var max_n := world.waypoints.size() if GameState.gate_unlocked else 22
+	var max_n := world.waypoints.size() if GameState.floodgate_open else 16
 	for i in range(max_n):
 		var d := pos.distance_squared_to(world.waypoints[i])
 		if d < best_d:
@@ -357,7 +417,6 @@ func _compute_path_to(goal_pos: Vector3) -> void:
 	var goal_i := _nearest_waypoint(goal_pos)
 	var n_count := world.waypoints.size()
 
-	# Clean Dijkstra shortest path over connected coastal street/alley graph
 	var dist_arr: Array[float] = []
 	var prev_arr: Array[int] = []
 	var visited: Array[bool] = []
@@ -379,7 +438,7 @@ func _compute_path_to(goal_pos: Vector3) -> void:
 		visited[u] = true
 		var edges: Array = world.waypoint_edges.get(u, [])
 		for v in edges:
-			if v >= 22 and not GameState.gate_unlocked:
+			if v >= 16 and not GameState.floodgate_open:
 				continue
 			var w := world.waypoints[u].distance_to(world.waypoints[v])
 			if dist_arr[u] + w < dist_arr[v]:

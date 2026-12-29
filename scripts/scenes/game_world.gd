@@ -6,28 +6,44 @@ var stalker: StalkerAI
 var hud: GameHUD
 var cutscene_cam: Camera3D
 
-var _intro_skipped: bool = false
+var _intro_active: bool = false
+var _intro_idx: int = 0
+var _intro_timer: float = 0.0
+var _intro_rumble_pending: bool = false
+var _chase_triggered: bool = false
 var _ending_started: bool = false
-var _cutscene_t: float = 0.0
-var _active_cutscene: String = ""
+var _climax_t: float = 0.0
 
 
 func _ready() -> void:
 	get_tree().paused = false
-	GameState.reset_run(true)
 
-	# 1. Build Flooded Coastal City
+	# Check if launching from "استكمال" (Continue saved progress) or fresh "ابدأ اللعبة"
+	var loaded_save: Dictionary = {}
+	if GameState.pending_continue_load and GameState.has_save_game():
+		GameState.pending_continue_load = false
+		loaded_save = GameState.load_progress()
+	else:
+		GameState.pending_continue_load = false
+		GameState.reset_run(true)
+
+	# 1. Build V2 Flooded Coastal City World
 	world = FloodedCityWorld.new()
 	add_child(world)
 	world.build_world(false)
 
-	# 2. Spawn Protagonist Tariq on Arrival Pier facing the Flooded Avenue & Lighthouse
+	# 2. Spawn Female Rescue Diver Layan on Arrival Causeway facing Flooded Street & Red Lighthouse
 	player = PlayerController.new()
-	player.position = Vector3(0.0, 0.55, 31.8)
-	player.yaw = 0.0
+	if not loaded_save.is_empty():
+		player.position = loaded_save["pos"]
+		player.yaw = float(loaded_save["yaw"])
+	else:
+		player.position = Vector3(0.0, 0.22, 29.5)
+		player.yaw = 0.0
 	add_child(player)
+	player.camera.make_current()
 
-	# 3. Spawn The Drowned Stalker lurking in the fog
+	# 3. Spawn Al-Ghariq (الغارق)
 	stalker = StalkerAI.new()
 	add_child(stalker)
 	stalker.setup(world, player)
@@ -37,185 +53,248 @@ func _ready() -> void:
 	add_child(hud)
 	player.connect_touch_controls(hud.touch_controls)
 
-	# 5. Dedicated Cutscene Camera for Intro & Climax Ending
+	# 5. Climax Cinematic Camera (for Ending Reveal beneath the Lighthouse!)
 	cutscene_cam = Camera3D.new()
-	cutscene_cam.fov = 60.0
+	cutscene_cam.fov = 58.0
 	cutscene_cam.near = 0.08
 	cutscene_cam.far = 180.0
 	add_child(cutscene_cam)
 
+	# Restore saved world state if continuing
+	if not loaded_save.is_empty():
+		if GameState.generator_solved:
+			world.update_generator_visuals(GameState.GENERATOR_SEQUENCE, true)
+		if GameState.floodgate_open:
+			world.open_floodgate()
+		_chase_triggered = GameState.first_sighting_done and player.position.z < -22.0
+
 	_connect_events()
 	AudioManager.start_ambience("gameplay")
-	_start_intro_cutscene()
+	hud.fade_from_black(1.1)
+
+	if loaded_save.is_empty():
+		_start_playable_intro()
+	else:
+		GameState.set_objective(GameState.current_objective)
+		GameState.show_toast("تم استكمال رحلتك من آخر نقطة حفظ", ThemeHelper.COL_SAFE_ROOM)
 
 
 func _connect_events() -> void:
 	player.clue_interacted.connect(_on_clue_interacted)
-	player.breaker_completed.connect(_on_breaker_completed)
-	player.gate_terminal_interacted.connect(_on_gate_terminal_interacted)
-	player.escape_boat_interacted.connect(_on_escape_boat_interacted)
-	hud.keypad_unlocked.connect(_on_gate_unlocked)
-	hud.skip_intro_requested.connect(_skip_intro)
-	hud.restart_requested.connect(func(): get_tree().change_scene_to_file("res://scenes/game_world.tscn"))
-	hud.main_menu_requested.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
-	GameState.settings_changed.connect(func(): world.apply_graphics_quality(GameState.graphics_quality))
+	player.save_station_interacted.connect(_on_save_station_interacted)
+	player.generator_switch_interacted.connect(_on_generator_switch_interacted)
+	player.lighthouse_radio_interacted.connect(_on_lighthouse_radio_interacted)
+	player.entered_hiding.connect(_on_player_entered_hiding)
+	stalker.hiding_danger_passed.connect(_on_hiding_danger_passed)
+	hud.restart_requested.connect(_on_restart_requested)
+	hud.main_menu_requested.connect(_on_main_menu_requested)
+	GameState.settings_changed.connect(_on_settings_changed)
 
 
-func _start_intro_cutscene() -> void:
-	GameState.is_cutscene = true
-	_active_cutscene = "intro"
-	_cutscene_t = 0.0
-	_intro_skipped = false
-	cutscene_cam.make_current()
-	hud.set_cutscene_mode(true, true)
-	hud.fade_from_black(1.3)
-	player.play_anim("LayToIdle", true)
-	AudioManager.play_thunder()
-
-	# Sequence Layla's urgent Arabic radio transmission
-	for line in StoryData.INTRO_SUBTITLES:
-		if _intro_skipped:
-			break
-		GameState.show_subtitle(line["speaker"], line["text"], line["duration"])
-		await get_tree().create_timer(line["duration"] - 0.15).timeout
-		if _intro_skipped:
-			break
-
-	if not _intro_skipped:
-		_finish_intro()
+func _on_settings_changed() -> void:
+	world.apply_graphics_quality(GameState.graphics_quality)
+	world.apply_brightness(GameState.screen_brightness)
 
 
-func _skip_intro() -> void:
-	if _active_cutscene != "intro":
-		return
-	_intro_skipped = true
-	_finish_intro()
+func _on_restart_requested() -> void:
+	GameState.pending_continue_load = false
+	get_tree().change_scene_to_file("res://scenes/game_world.tscn")
 
 
-func _finish_intro() -> void:
-	if _active_cutscene != "intro":
-		return
-	_active_cutscene = ""
+func _on_main_menu_requested() -> void:
+	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+
+
+func _start_playable_intro() -> void:
+	# Stage 2: Short PLAYABLE introduction! Layan walks immediately through rain & flooded street while receiving Salem's broken radio distress!
+	_intro_active = true
+	_intro_idx = 0
 	GameState.is_cutscene = false
-	hud.set_cutscene_mode(false, false)
-	player.camera.make_current()
-	player.play_anim("Idle_Torch")
-	GameState.set_objective(StoryData.OBJECTIVES["explore_radio"])
-	GameState.show_toast("استخدم العصا اليسرى للحركة والجانب الأيمن لتحريك الكاميرا")
+	GameState.set_objective(StoryData.OBJECTIVES["intro_walk"])
+
+	# Opening thunder clap + camera shake
+	world.trigger_lightning_flash()
+	player.add_camera_shake(0.55)
+	AudioManager.play_radio_static(-5.0)
+	_play_intro_line(0)
+
+
+func _play_intro_line(idx: int) -> void:
+	if idx >= StoryData.INTRO_SUBTITLES.size():
+		_intro_active = false
+		if GameState.discovered_clues.size() < GameState.TOTAL_CLUES and not GameState.generator_solved:
+			GameState.set_objective(StoryData.OBJECTIVES["explore_clues"] % GameState.discovered_clues.size())
+		return
+	var line: Dictionary = StoryData.INTRO_SUBTITLES[idx]
+	if idx < 2:
+		AudioManager.play_radio_static(-8.0)
+	GameState.show_subtitle(line["speaker"], line["text"], line["duration"])
+	_intro_timer = float(line["duration"]) - 0.12
+	_intro_rumble_pending = (idx == 1)
 
 
 func _on_clue_interacted(clue_id: String) -> void:
 	var is_new := GameState.discover_clue(clue_id)
 	hud.open_journal(clue_id)
 	if is_new:
-		var info: Dictionary = StoryData.CLUES[clue_id]
-		GameState.show_toast("★ دليل جديد في المذكّرات: " + info["title"])
-		if clue_id == "radio_distress":
-			GameState.set_objective(StoryData.OBJECTIVES["repair_breakers"] % [GameState.breakers_repaired.size(), GameState.TOTAL_BREAKERS])
-		elif clue_id == "watchman_log":
-			GameState.show_subtitle("طارق", "الرقم الأول هو 4... ويجب أن أطفئ مصباحي إذا اقترب ذلك المخلوق.", 4.2)
-		elif clue_id == "pumping_report":
-			GameState.show_subtitle("طارق", "الرقم الثاني هو 7... وضوء المنارة هو الشيء الوحيد الذي يوقفه.", 4.2)
-		elif clue_id == "layla_note":
-			GameState.show_subtitle("طارق", "الرقم الثالث هو 2! ليلى في قمة المنارة... سأفتح البوابة وأصل إلى القارب!", 4.5)
+		match clue_id:
+			"salem_radio":
+				AudioManager.play_radio_static(-6.0)
+				GameState.show_subtitle("ليان", "هذا جهاز سالم! ترك خريطته الممزّقة هنا... يجب أن أجدها لأعرف ترتيب مفاتيح المولّد.", 4.6)
+			"torn_map":
+				GameState.show_subtitle("ليان", "وجدتُ الخريطة! ترتيب مفاتيح المولّد واضح: السماوي أولاً، ثم البرتقالي، ثم الأحمر!", 4.8)
+			"wall_warning":
+				AudioManager.play_monster_sound(false, 19.0)
+				GameState.show_subtitle("ليان", "«لا تنظر خلفك»... تحذير عن «الغارق»! إذا طاردني يجب أن أختبئ فوراً وأبقى ساكنة.", 4.8)
+
+		if not GameState.generator_solved:
+			if GameState.has_clue("torn_map") or GameState.discovered_clues.size() >= GameState.TOTAL_CLUES:
+				GameState.set_objective(StoryData.OBJECTIVES["solve_generator"])
+			else:
+				GameState.set_objective(StoryData.OBJECTIVES["explore_clues"] % GameState.discovered_clues.size())
 
 
-func _on_breaker_completed(breaker_id: String) -> void:
-	if not GameState.repair_breaker(breaker_id):
-		return
-	var count := GameState.breakers_repaired.size()
-	world.power_on_district(count)
-	stalker.escalate_difficulty(count)
-	GameState.show_toast("⚡ عاد التيار الكهربائي (%d / %d)" % [count, GameState.TOTAL_BREAKERS])
-
-	if StoryData.BREAKER_EVENTS.has(count):
-		var ev: Dictionary = StoryData.BREAKER_EVENTS[count]
-		GameState.show_subtitle(ev["speaker"], ev["text"], 4.8)
-
-	# Escalating Survival Horror Director!
-	if count == 1:
-		AudioManager.play_thunder()
-		stalker.awaken(player.global_position)
-	elif count == 2:
-		stalker.alert_to_position(player.global_position)
-	elif count >= GameState.TOTAL_BREAKERS:
-		AudioManager.play_thunder()
-		stalker.alert_to_position(Vector3(0.0, 0.2, -9.0))
+func _on_save_station_interacted(station_id: String) -> void:
+	GameState.save_progress(station_id, player.global_position, player.yaw)
 
 
-func _on_gate_terminal_interacted() -> void:
-	if GameState.gate_unlocked:
-		return
-	if GameState.breakers_repaired.size() < GameState.TOTAL_BREAKERS:
-		AudioManager.play_sfx("door_lock", 0.0)
-		var rem := GameState.TOTAL_BREAKERS - GameState.breakers_repaired.size()
-		GameState.show_subtitle("طارق", "لوحة التحكم مطفأة! لا يزال هناك %d قواطع كهربائية تحتاج إلى إعادة تشغيل." % rem, 4.0)
-		return
-	hud.open_keypad()
+func _on_generator_switch_interacted(switch_color: String) -> void:
+	var res := GameState.press_generator_switch(switch_color)
+	world.update_generator_visuals(GameState.generator_pressed, GameState.generator_solved)
+
+	match res:
+		"step":
+			AudioManager.play_sfx("circuit_breaker", 0.5)
+			GameState.vibrate_ms(65)
+			var step_num := GameState.generator_pressed.size()
+			GameState.show_toast("تم تفعيل المفتاح بنجاح (%d / 3)" % step_num, ThemeHelper.COL_PUZZLE_CYAN)
+		"wrong":
+			# Short blackout + electric spark + terrifying distant creature roar + reset switches!
+			AudioManager.play_sfx("electric_buzz", 1.0)
+			AudioManager.play_monster_sound(true, 10.0)
+			player.add_camera_shake(0.85)
+			GameState.vibrate_ms(180)
+			GameState.show_toast("ترتيب خاطئ! انقطاع كهربائي مؤقت...", ThemeHelper.COL_DANGER_RED)
+			GameState.show_subtitle("ليان", "تباً! الترتيب خاطئ وانقطع التيار... لقد سمعني ذلك الشيء! عليّ مراجعة خريطة سالم (السماوي ← البرتقالي ← الأحمر).", 5.2)
+		"solved":
+			# Power restored + Floodgate opens + Auto-save!
+			AudioManager.play_sfx("circuit_breaker", 2.0)
+			AudioManager.play_metal_door()
+			AudioManager.play_thunder()
+			player.add_camera_shake(0.65)
+			GameState.vibrate_ms(140)
+			world.open_floodgate()
+			GameState.show_toast("عادت الطاقة! تم فتح بوابة الفيضان", ThemeHelper.COL_PUZZLE_CYAN)
+			GameState.show_subtitle("ليان", "نجحتُ! بوابة الفيضان فُتحت... الطريق نحو المنارة مفتوح الآن، لكن الضباب كثيف جداً بالداخل.", 4.8)
+			GameState.save_progress("floodgate_open", player.global_position, player.yaw)
 
 
-func _on_gate_unlocked() -> void:
-	GameState.unlock_gate()
-	world.open_seawall_gate()
-	AudioManager.play_door()
-	AudioManager.play_siren()
-	AudioManager.play_thunder()
-	player.add_camera_shake(0.55)
-	GameState.show_toast("⚠ بوابة المنارة مفتوحة — اركض إلى قارب النجاة!")
-	GameState.show_subtitle("ليلى (عبر اللاسلكي)", "البوابة فُتحت يا طارق! إنه يلاحقك! اركض نحو قارب النجاة الآن!", 4.8)
-	# Launch thrilling climax final chase down the Lighthouse Pier!
-	stalker.start_final_chase()
+func _on_player_entered_hiding(spot: Interactable) -> void:
+	GameState.show_toast("لا تصدر صوتًا — مختبئة داخل " + spot.shelter_name, ThemeHelper.COL_SAFE_ROOM)
+	if GameState.chase_active:
+		GameState.show_subtitle("ليان", "ابقَي ساكنة... لا تتحركي ولا تشغّلي المصباح حتى يمرّ «الغارق»...", 4.2)
 
 
-func _on_escape_boat_interacted() -> void:
-	if _ending_started or not GameState.gate_unlocked:
+func _on_hiding_danger_passed() -> void:
+	GameState.set_objective(StoryData.OBJECTIVES["reach_lighthouse"])
+	GameState.show_toast("ابتعد «الغارق» — يمكنكِ الخروج والتسلّل نحو المنارة!", ThemeHelper.COL_SAFE_ROOM)
+	GameState.show_subtitle("ليان", "لقد ابتعد... سأخرج بصمت وأصل إلى غرفة اللاسلكي في المنارة الآن!", 4.2)
+
+
+func _on_lighthouse_radio_interacted() -> void:
+	if _ending_started:
 		return
 	_ending_started = true
+	_climax_t = 0.0
 	GameState.is_ending = true
 	GameState.is_cutscene = true
-	_active_cutscene = "ending"
-	_cutscene_t = 0.0
+	GameState.set_chase_active(false)
+	GameState.danger_level = 0.35
 
-	hud.set_cutscene_mode(true, false)
+	# Stage 9: Climax Reveal in Lighthouse Radio Room + Submerged Al-Ghariq beneath Lighthouse!
+	hud.set_cutscene_mode(true)
 	cutscene_cam.make_current()
-	AudioManager.play_sfx("circuit_breaker", 0.5)
+	AudioManager.play_radio_static(-3.0)
 	AudioManager.play_siren()
+	world.set_lighthouse_ending_color(true)
 
-	# Place Tariq aboard the escaping boat & freeze the Drowned Stalker at the pier edge under the Lighthouse Beacon!
-	player.visible = false
-	stalker.freeze_at_pier_edge_for_ending()
-	world.start_boat_departure()
-	GameState.danger_level = 0.15
+	# Position Layan beside the console looking out the North observation window toward the submerged abyss
+	player.global_position = Vector3(1.1, 0.48, -55.4)
+	player.yaw = 0.0
+	player.rig_root.rotation.y = PI
+	player.play_anim("Idle")
 
-	# Play all 4 cinematic Arabic ending subtitles while camera tracks back toward pier & lighthouse!
-	for line in StoryData.ENDING_SUBTITLES:
+	# Play Salem's chilling radio lines ("below the city!")
+	for i in range(StoryData.ENDING_SUBTITLES.size()):
+		var line: Dictionary = StoryData.ENDING_SUBTITLES[i]
 		GameState.show_subtitle(line["speaker"], line["text"], line["duration"])
-		await get_tree().create_timer(line["duration"] + 0.15).timeout
+		if i == 2:
+			# Cue the submerged creature reveal under pale #D9F3FF ending spotlight!
+			world.enable_ending_spotlight(true)
+			world.trigger_lightning_flash()
+			stalker.stage_submerged_climax_reveal()
+			AudioManager.play_monster_sound(true, 4.0)
+			AudioManager.play_hit_stinger()
+			GameState.danger_level = 0.92
+		await get_tree().create_timer(float(line["duration"]) + 0.1).timeout
 
-	hud.fade_to_black(1.1)
-	await get_tree().create_timer(1.2).timeout
-	hud.show_ending_summary()
+	hud.fade_to_black(1.3)
+	await get_tree().create_timer(1.4).timeout
+	hud.show_ending_screen()
 
 
 func _process(delta: float) -> void:
-	if _active_cutscene == "intro":
-		_cutscene_t += delta
-		var p := clampf(_cutscene_t / 14.0, 0.0, 1.0)
-		var ease_p := smoothstep(0.0, 1.0, p)
-		# Sweep dramatically from storm-swept harbor water up behind Tariq facing the towering city & lighthouse
-		var start_pos := Vector3(-7.5, 4.6, 37.5)
-		var end_pos := Vector3(0.7, 2.0, 34.8)
-		cutscene_cam.position = start_pos.lerp(end_pos, ease_p)
-		var look_start := Vector3(0.0, 3.8, -14.0)
-		var look_end := Vector3(0.0, 1.5, 18.0)
-		cutscene_cam.look_at(look_start.lerp(look_end, ease_p), Vector3.UP)
+	if GameState.is_dead or GameState.is_modal_open:
+		return
 
-	elif _active_cutscene == "ending":
-		_cutscene_t += delta
-		var boat_pos := world.escape_boat_root.global_position
-		# Camera rides slightly behind the departing escape boat looking back at the Stalker stopped by the Lighthouse Beacon, then tilts up toward Layla's SOS lantern!
-		cutscene_cam.position = boat_pos + Vector3(2.8, 2.2, -3.5)
-		var focus_stalker := Vector3(0.0, 1.8, -42.0)
-		var focus_lighthouse_top := Vector3(-9.0, 24.0, -34.0)
-		var tilt := smoothstep(6.5, 13.5, _cutscene_t)
-		cutscene_cam.look_at(focus_stalker.lerp(focus_lighthouse_top, tilt), Vector3.UP)
+	# Delta-driven playable intro subtitle & lightning cue (zero leaked SceneTreeTimers!)
+	if _intro_active and not GameState.is_ending:
+		_intro_timer -= delta
+		if _intro_rumble_pending and _intro_timer <= 2.8:
+			_intro_rumble_pending = false
+			AudioManager.play_monster_sound(false, 22.0)
+			world.trigger_lightning_flash()
+			player.add_camera_shake(0.45)
+		if _intro_timer <= 0.0:
+			_intro_idx += 1
+			_play_intro_line(_intro_idx)
+
+	# Trigger Stage 6: First Creature Encounter behind fog & rain once Layan steps past the Floodgate!
+	if GameState.floodgate_open and not GameState.first_sighting_done and player.global_position.z < -13.6:
+		GameState.first_sighting_done = true
+		world.trigger_lightning_flash()
+		player.add_camera_shake(0.55)
+		player.play_anim("Hit_Knockback", true)
+		stalker.trigger_first_sighting()
+		GameState.show_subtitle("ليان", "ما هذا الشيء في الضباب؟! عيناه حمراوان... إنه «الغارق»!!", 4.2)
+
+	# Trigger Stage 7: Red-Alarm Rising-Water Chase Sequence in the Narrow Flooded Corridor!
+	if GameState.first_sighting_done and not _chase_triggered and player.global_position.z < -20.8:
+		_chase_triggered = true
+		GameState.set_chase_active(true)
+		stalker.start_corridor_chase()
+		AudioManager.play_siren()
+		GameState.show_toast("اهرب! لا تنظر خلفك!", ThemeHelper.COL_DANGER_RED)
+		GameState.show_subtitle("ليان", "المياه ترتفع والإنذار يعمل! إنه خلفي... عليّ الركض أو الاختباء داخل سيارة الإسعاف أو النفق!", 4.8)
+
+	# Reaching the Lighthouse Radio Room doorway transitions objective smoothly to inspecting Salem's Radio Console!
+	if GameState.floodgate_open and not _ending_started and player.global_position.z < -48.5:
+		if GameState.current_objective != StoryData.OBJECTIVES["reach_lighthouse"]:
+			GameState.set_objective(StoryData.OBJECTIVES["reach_lighthouse"])
+		if GameState.chase_active:
+			GameState.set_chase_active(false)
+			stalker.state = "patrol"
+
+	# Climax Ending Cinematic Camera Choreography
+	if _ending_started:
+		_climax_t += delta
+		if _climax_t < 8.6:
+			# Inside Radio Room: push smoothly behind Layan & the glowing cyan telemetry console toward the dark window
+			var p := smoothstep(0.0, 1.0, clampf(_climax_t / 8.5, 0.0, 1.0))
+			cutscene_cam.position = Vector3(-1.8, 2.0, -51.6).lerp(Vector3(0.0, 2.4, -56.4), p)
+			cutscene_cam.look_at(Vector3(0.0, 1.4, -55.0).lerp(Vector3(0.0, 0.5, -62.2), p), Vector3.UP)
+		else:
+			# Dramatic reveal right outside Lighthouse balcony looking down at Al-Ghariq rising from the flooded depths!
+			var p2 := smoothstep(0.0, 1.0, clampf((_climax_t - 8.6) / 6.0, 0.0, 1.0))
+			cutscene_cam.position = Vector3(0.0, 3.2, -56.8).lerp(Vector3(1.8, 2.3, -58.2), p2)
+			cutscene_cam.look_at(Vector3(0.0, 1.35, -62.2), Vector3.UP)
