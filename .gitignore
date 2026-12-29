@@ -1,0 +1,7 @@
+.godot/
+build/
+*.keystore
+*.jks
+_test_runner.tscn
+.DS_Store
+*.tmp
